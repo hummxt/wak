@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <regex>
+#include <unordered_map>
 
 namespace ge {
 namespace {
@@ -75,7 +76,8 @@ bool AnimationManager::LoadPresetFile(const std::wstring& path) {
     preset.shader = ExtractString(json, "shader");
     preset.description = ExtractString(json, "description");
     preset.thumbnail = ExtractString(json, "thumbnail");
-    preset.defaultSpeed = ExtractFloat(json, "speed", 0.5f);
+    // Unified library default — all wallpapers start at the same motion rate.
+    preset.defaultSpeed = 1.0f;
     preset.defaultIntensity = ExtractFloat(json, "intensity", 0.7f);
     preset.defaultAngle = ExtractFloat(json, "angle", 90.0f);
     preset.defaultZoom = ExtractFloat(json, "zoom", 1.0f);
@@ -122,7 +124,7 @@ const AnimationPreset* AnimationManager::FindById(const std::string& id) const {
 }
 
 std::vector<AnimationPreset> AnimationManager::Filter(const std::string& category, const std::string& query) const {
-    std::vector<AnimationPreset> result;
+    std::vector<AnimationPreset> matched;
     for (const auto& preset : m_presets) {
         if (!category.empty() && category != "All" && preset.category != category) {
             continue;
@@ -130,13 +132,63 @@ std::vector<AnimationPreset> AnimationManager::Filter(const std::string& categor
         if (!query.empty() && !ContainsIgnoreCase(preset.name, query) && !ContainsIgnoreCase(preset.description, query)) {
             continue;
         }
-        result.push_back(preset);
+        matched.push_back(preset);
     }
-    return result;
+
+    // "All" should feel mixed — featured cats first, then round-robin the rest.
+    if (category.empty() || category == "All") {
+        static const char* kFeatured[] = { "shader", "waves", "still" };
+        std::unordered_map<std::string, std::vector<AnimationPreset>> buckets;
+        for (const auto& preset : matched) {
+            buckets[preset.category].push_back(preset);
+        }
+
+        std::vector<std::string> order;
+        order.reserve(buckets.size());
+        for (const char* featured : kFeatured) {
+            if (buckets.find(featured) != buckets.end()) {
+                order.emplace_back(featured);
+            }
+        }
+        for (const auto& preset : matched) {
+            if (std::find(order.begin(), order.end(), preset.category) == order.end()) {
+                order.push_back(preset.category);
+            }
+        }
+
+        std::vector<AnimationPreset> mixed;
+        mixed.reserve(matched.size());
+        bool added = true;
+        while (added) {
+            added = false;
+            for (const auto& cat : order) {
+                auto& bucket = buckets[cat];
+                if (bucket.empty()) {
+                    continue;
+                }
+                mixed.push_back(bucket.front());
+                bucket.erase(bucket.begin());
+                added = true;
+            }
+        }
+        return mixed;
+    }
+
+    return matched;
 }
 
 std::vector<std::string> AnimationManager::GetCategories() const {
+    // Keep the best animated / still groups pinned up front.
+    static const char* kPinned[] = { "shader", "waves", "still" };
     std::vector<std::string> categories{ "All" };
+    for (const char* pinned : kPinned) {
+        for (const auto& preset : m_presets) {
+            if (preset.category == pinned) {
+                categories.emplace_back(pinned);
+                break;
+            }
+        }
+    }
     for (const auto& preset : m_presets) {
         if (std::find(categories.begin(), categories.end(), preset.category) == categories.end()) {
             categories.push_back(preset.category);
