@@ -102,6 +102,24 @@ void PreviewView::Draw(
     ImGui::TextWrapped("%s", preset->description.c_str());
     ImGui::Separator();
 
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Live Preview");
+    ImGui::Spacing();
+    {
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float previewHeight = (std::max)(180.0f, (std::min)(260.0f, avail.y * 0.38f));
+        const ImVec2 previewSize(avail.x, previewHeight);
+        if (previewSrv) {
+            ImGui::Image(reinterpret_cast<ImTextureID>(previewSrv), previewSize);
+        } else {
+            ImGui::BeginChild("PreviewFallbackTop", previewSize, true);
+            ImGui::TextDisabled("Preview unavailable");
+            ImGui::EndChild();
+        }
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+
     bool changed = false;
 
     if (ImGui::CollapsingHeader("Customizer", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -214,23 +232,6 @@ void PreviewView::Draw(
     if (!desktopStatus.empty()) {
         ImGui::Spacing();
         ImGui::TextWrapped("%s", desktopStatus.c_str());
-    }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::TextUnformatted("Live Preview");
-    ImGui::Spacing();
-
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float previewHeight = (std::max)(160.0f, avail.y - 8.0f);
-    const ImVec2 previewSize(avail.x, previewHeight);
-
-    if (previewSrv) {
-        ImGui::Image(reinterpret_cast<ImTextureID>(previewSrv), previewSize);
-    } else {
-        ImGui::BeginChild("PreviewFallback", previewSize, true);
-        ImGui::TextDisabled("Preview unavailable");
-        ImGui::EndChild();
     }
 
     ImGui::EndChild();
