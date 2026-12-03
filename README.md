@@ -61,6 +61,5 @@ Output: `build\Release\Wakbg.exe`
 3. Click **Apply to Desktop**  
 4. Close the window — wallpaper stays via the tray (and after reboot if start-with-Windows is on)
 
-=======
 ---
 
