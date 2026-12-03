@@ -317,6 +317,103 @@ bool IsDisplayOff() {
     return false;
 }
 
+namespace {
+
+bool RunHidden(const std::wstring& commandLine) {
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::wstring mutableCmd = commandLine;
+    const BOOL ok = CreateProcessW(
+        nullptr,
+        mutableCmd.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &si,
+        &pi
+    );
+    if (!ok) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 8000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+bool RegisterLogonTask(const std::wstring& exePath) {
+    // Task Scheduler logon trigger with zero delay starts earlier than HKCU\...\Run.
+    wchar_t tempPath[MAX_PATH]{};
+    if (GetTempPathW(MAX_PATH, tempPath) == 0) {
+        return false;
+    }
+    const std::wstring xmlPath = std::wstring(tempPath) + L"wakbg_startup_task.xml";
+
+    std::wstring xmlBody;
+    xmlBody += L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n";
+    xmlBody += L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n";
+    xmlBody += L"  <Triggers>\r\n";
+    xmlBody += L"    <LogonTrigger>\r\n";
+    xmlBody += L"      <Enabled>true</Enabled>\r\n";
+    xmlBody += L"      <Delay>PT0S</Delay>\r\n";
+    xmlBody += L"    </LogonTrigger>\r\n";
+    xmlBody += L"  </Triggers>\r\n";
+    xmlBody += L"  <Principals>\r\n";
+    xmlBody += L"    <Principal id=\"Author\">\r\n";
+    xmlBody += L"      <LogonType>InteractiveToken</LogonType>\r\n";
+    xmlBody += L"      <RunLevel>LeastPrivilege</RunLevel>\r\n";
+    xmlBody += L"    </Principal>\r\n";
+    xmlBody += L"  </Principals>\r\n";
+    xmlBody += L"  <Settings>\r\n";
+    xmlBody += L"    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n";
+    xmlBody += L"    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n";
+    xmlBody += L"    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n";
+    xmlBody += L"    <AllowHardTerminate>true</AllowHardTerminate>\r\n";
+    xmlBody += L"    <StartWhenAvailable>true</StartWhenAvailable>\r\n";
+    xmlBody += L"    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n";
+    xmlBody += L"    <Enabled>true</Enabled>\r\n";
+    xmlBody += L"    <Hidden>true</Hidden>\r\n";
+    xmlBody += L"    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n";
+    xmlBody += L"    <Priority>4</Priority>\r\n";
+    xmlBody += L"  </Settings>\r\n";
+    xmlBody += L"  <Actions Context=\"Author\">\r\n";
+    xmlBody += L"    <Exec>\r\n";
+    xmlBody += L"      <Command>";
+    xmlBody += exePath;
+    xmlBody += L"</Command>\r\n";
+    xmlBody += L"      <Arguments>--background</Arguments>\r\n";
+    xmlBody += L"    </Exec>\r\n";
+    xmlBody += L"  </Actions>\r\n";
+    xmlBody += L"</Task>\r\n";
+
+    HANDLE file = CreateFileW(xmlPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const WORD bom = 0xFEFF;
+    DWORD written = 0;
+    WriteFile(file, &bom, sizeof(bom), &written, nullptr);
+    WriteFile(file, xmlBody.data(), static_cast<DWORD>(xmlBody.size() * sizeof(wchar_t)), &written, nullptr);
+    CloseHandle(file);
+
+    const std::wstring cmd = L"schtasks /Create /TN \"WakbgWallpaper\" /XML \"" + xmlPath + L"\" /F";
+    const bool ok = RunHidden(cmd);
+    DeleteFileW(xmlPath.c_str());
+    return ok;
+}
+
+void UnregisterLogonTask() {
+    RunHidden(L"schtasks /Delete /TN \"WakbgWallpaper\" /F");
+}
+
+}
+
 bool SetStartWithWindows(bool enabled) {
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE | KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
@@ -339,11 +436,17 @@ bool SetStartWithWindows(bool enabled) {
             reinterpret_cast<const BYTE*>(command.c_str()),
             static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t))
         ) == ERROR_SUCCESS;
-        if (ok) {
-            LogInfo("Registered Wakbg to start with Windows");
+
+        // Prefer Task Scheduler for earlier logon start; keep Run key as fallback.
+        if (RegisterLogonTask(path)) {
+            LogInfo("Registered Wakbg logon task (fast startup) + Run key fallback");
+        } else if (ok) {
+            LogInfo("Registered Wakbg to start with Windows (Run key only)");
         }
     } else {
         RegDeleteValueW(key, valueName);
+        UnregisterLogonTask();
+        LogInfo("Removed Wakbg startup registration");
     }
 
     RegCloseKey(key);

@@ -45,7 +45,7 @@ void SettingsView::Draw(AppConfig& config, const std::function<void()>& onChange
         SetStartWithWindows(start);
         onChanged();
     }
-    ImGui::TextDisabled("Keeps your wallpaper after reboot.");
+    ImGui::TextDisabled("Uses a fast logon task so animation returns sooner after reboot.");
 
     if (ImGui::Checkbox("Wallpaper mode", &config.application.wallpaperMode)) {
         if (config.application.wallpaperMode) {
