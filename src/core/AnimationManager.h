@@ -13,7 +13,7 @@ struct AnimationPreset {
     std::string shader;
     std::string description;
     std::string thumbnail;
-    float defaultSpeed = 0.5f;
+    float defaultSpeed = 1.0f;
     float defaultIntensity = 0.7f;
     float defaultAngle = 90.0f;
     float defaultZoom = 1.0f;

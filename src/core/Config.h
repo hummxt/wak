@@ -19,7 +19,7 @@ struct PerformanceSettings {
 };
 
 struct AnimationSettings {
-    float speed = 0.75f;
+    float speed = 1.0f;
     float intensity = 0.85f;
     float brightness = 1.0f;
     float angle = 90.0f;
