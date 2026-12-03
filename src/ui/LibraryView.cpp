@@ -131,7 +131,8 @@ void LibraryView::Draw(
     const int total = static_cast<int>(filtered.size());
     const int rowCount = (total + columns - 1) / columns;
 
-    if (ImGui::IsWindowHovered() && std::fabs(io.MouseWheel) > 0.0f) {
+    const bool wheelScroll = ImGui::IsWindowHovered() && std::fabs(io.MouseWheel) > 0.0f;
+    if (wheelScroll) {
         m_scrollTarget -= io.MouseWheel * 96.0f;
     }
 
@@ -144,6 +145,14 @@ void LibraryView::Draw(
     }
     m_scrollCurrent = SmoothApproach(m_scrollCurrent, m_scrollTarget, 16.0f, dt);
     ImGui::SetScrollY(m_scrollCurrent);
+
+    // Keep "scrolling" true through the smooth settle so thumb baking doesn't hitch the list.
+    const float now = static_cast<float>(ImGui::GetTime());
+    const float scrollGap = std::fabs(m_scrollTarget - m_scrollCurrent);
+    if (wheelScroll || scrollGap > 0.75f) {
+        m_scrollBusyUntil = now + 0.22f;
+    }
+    m_scrolling = wheelScroll || scrollGap > 0.75f || now < m_scrollBusyUntil;
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 gridOrigin = ImGui::GetCursorScreenPos();

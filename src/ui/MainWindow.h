@@ -34,6 +34,7 @@ public:
     bool WantsCaptureMouse() const;
 
     LibraryViewState& GetLibraryState();
+    bool IsLibraryScrolling() const { return m_libraryView.IsScrolling(); }
 
 private:
     void DrawSidebar(float width);

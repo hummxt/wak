@@ -25,10 +25,15 @@ public:
         const std::function<void(const AnimationPreset&)>& onSelect
     );
 
+    // True while the user is flicking/settling the library list (skip heavy GPU work).
+    bool IsScrolling() const { return m_scrolling; }
+
 private:
     float m_scrollCurrent = 0.0f;
     float m_scrollTarget = 0.0f;
+    float m_scrollBusyUntil = 0.0f;
     bool m_scrollInitialized = false;
+    bool m_scrolling = false;
 };
 
 }
