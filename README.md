@@ -2,6 +2,8 @@
 
 Windows app for live desktop backgrounds. Procedural gradients and motion run on the GPU (DirectX 11 / HLSL).
 
+![Wakbg UI demo](assets/wakbg-ui-demo.gif)
+
 ---
 
 ## Features
@@ -63,3 +65,6 @@ Output: `build\Release\Wakbg.exe`
 
 ---
 
+## License
+
+MIT License — see [LICENSE](LICENSE) for details.
