@@ -33,6 +33,7 @@ private:
     bool CreateWallpaperWindow(HINSTANCE instance);
     void ApplyWindowChrome();
     bool InitializeSystems();
+    bool EnsureUiSystems();
     void ResolveConfigPath();
     void Update();
     void RenderFrame();
@@ -85,6 +86,7 @@ private:
     bool m_stopWallpaperOnExit = false;
     bool m_backgroundMode = false;
     bool m_uiVisible = true;
+    bool m_uiReady = false;
     bool m_uiResized = false;
     bool m_inSizeMove = false;
     bool m_wallpaperModeApplied = false;
@@ -109,6 +111,7 @@ private:
     std::wstring m_baseDir;
     std::wstring m_configPath;
     std::string m_activePresetId;
+    std::string m_activeShaderKey;
     std::string m_desktopStatus;
     bool m_capturePending = false;
     int m_wallpaperFrames = 0;

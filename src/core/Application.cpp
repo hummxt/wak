@@ -237,8 +237,13 @@ void Application::DestroyTrayIcon() {
 }
 
 void Application::ShowUiWindow() {
-    m_uiVisible = true;
     m_backgroundMode = false;
+    if (!EnsureUiSystems()) {
+        m_desktopStatus = "Couldn't open UI (GPU init failed). Wallpaper still running.";
+        LogError(m_desktopStatus);
+        return;
+    }
+    m_uiVisible = true;
     if (!m_trayAdded) {
         CreateTrayIcon();
     }
@@ -250,6 +255,8 @@ void Application::ShowUiWindow() {
 void Application::HideUiWindow() {
     m_uiVisible = false;
     ShowWindow(m_hwnd, SW_HIDE);
+    // Drop library GPU thumbs when UI is closed — biggest RAM win.
+    m_thumbnails.Clear();
     m_desktopStatus = m_trayAdded
         ? "UI hidden. Wallpaper keeps running. Tray: Open / Exit."
         : "Running in background. Launch Wakbg again to open the UI.";
@@ -482,20 +489,49 @@ void Application::QueryDesktopPixelSize(uint32_t& width, uint32_t& height, int& 
     height = static_cast<uint32_t>((std::max)(1L, h));
 }
 
+bool Application::EnsureUiSystems() {
+    if (m_uiReady) {
+        return true;
+    }
+    if (!m_hwnd) {
+        return false;
+    }
+
+    if (!m_renderer.Initialize(m_hwnd, m_width, m_height, ResolvePath(L"shaders"), false)) {
+        LogError("Failed to initialize UI renderer");
+        return false;
+    }
+    if (!m_ui.Initialize(m_hwnd, m_renderer.GetDevice())) {
+        LogError("Failed to initialize UI");
+        return false;
+    }
+
+    if (!m_activePresetId.empty()) {
+        if (const AnimationPreset* preset = m_animations.FindById(m_activePresetId)) {
+            ApplyShaderToRenderer(m_renderer, *preset);
+            m_ui.GetLibraryState().selectedPresetId = preset->id;
+        }
+    }
+    SyncPaletteToRenderers();
+    m_uiReady = true;
+    LogInfo("UI systems ready");
+    return true;
+}
+
 bool Application::InitializeSystems() {
     m_monitors.Refresh();
 
-    if (!m_renderer.Initialize(m_hwnd, m_width, m_height, ResolvePath(L"shaders"), false)) {
-        return false;
+    // Background/boot path: wallpaper device only — no ImGui / second DX device until UI opens.
+    // That cuts idle RAM and makes --background attach much sooner after login.
+    if (!m_backgroundMode) {
+        if (!EnsureUiSystems()) {
+            return false;
+        }
     }
 
     m_desktop.Attach();
     const bool useComposition = m_desktop.IsRaisedDesktop();
     if (!m_wallpaperRenderer.Initialize(m_wallpaperHwnd, m_wallpaperWidth, m_wallpaperHeight, ResolvePath(L"shaders"), true, useComposition)) {
-        return false;
-    }
-
-    if (!m_ui.Initialize(m_hwnd, m_renderer.GetDevice())) {
         return false;
     }
 
@@ -509,11 +545,15 @@ bool Application::InitializeSystems() {
         preset = &m_animations.GetPresets().front();
     }
     if (preset) {
-        ApplyShaderToRenderer(m_renderer, *preset);
+        if (m_uiReady) {
+            ApplyShaderToRenderer(m_renderer, *preset);
+            m_ui.GetLibraryState().selectedPresetId = preset->id;
+        }
         ApplyShaderToRenderer(m_wallpaperRenderer, *preset);
         m_activePresetId = preset->id;
-        m_ui.GetLibraryState().selectedPresetId = preset->id;
+        m_activeShaderKey = preset->shader;
         m_config.Get().wallpaper.selected = preset->id;
+        LoadPresetIntoAnimation(*preset);
         SyncPaletteToRenderers();
     }
 
@@ -524,18 +564,19 @@ bool Application::InitializeSystems() {
         }
         EnablePersistentWallpaper();
 
-        // After reboot Explorer/WorkerW can take a moment — retry a few times here.
+        // Fast retries at boot — Explorer/WorkerW often appears within the first second.
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
         bool attached = false;
-        for (int attempt = 0; attempt < 8 && !attached; ++attempt) {
+        for (int attempt = 0; attempt < 20 && !attached; ++attempt) {
             if (attempt > 0) {
-                Sleep(400);
+                Sleep(100);
             }
             attached = TryAttachWallpaper();
         }
+        SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
         if (!attached) {
-            m_nextWallpaperAttachTry = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            m_nextWallpaperAttachTry = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
             LogWarning("Desktop not ready yet; will retry wallpaper attach");
-            // Still show the last still until live embed succeeds.
             ApplyStaticWallpaperFile(GetPersistedWallpaperPath());
         }
     }
@@ -547,7 +588,9 @@ bool Application::InitializeSystems() {
 
 void Application::SyncPaletteToRenderers() {
     const auto& anim = m_config.Get().animation;
-    m_renderer.SetPalette(anim.colorA, anim.colorB, anim.colorC, anim.colorD);
+    if (m_uiReady) {
+        m_renderer.SetPalette(anim.colorA, anim.colorB, anim.colorC, anim.colorD);
+    }
     m_wallpaperRenderer.SetPalette(anim.colorA, anim.colorB, anim.colorC, anim.colorD);
 }
 
@@ -559,7 +602,8 @@ bool Application::ApplyShaderToRenderer(Renderer& renderer, const AnimationPrese
         }
     }
 
-    if (!renderer.SetShader(preset.id, shaderPath)) {
+    // Key by shader path so presets sharing one HLSL (e.g. all ShaderGradient) compile once.
+    if (!renderer.SetShader(preset.shader, shaderPath)) {
         LogError("Failed to apply shader for preset: " + preset.id);
         return false;
     }
@@ -615,7 +659,7 @@ void Application::LoadPresetIntoAnimation(const AnimationPreset& preset) {
 }
 
 void Application::ApplyPreset(const AnimationPreset& preset) {
-    if (!ApplyShaderToRenderer(m_renderer, preset)) {
+    if (m_uiReady && !ApplyShaderToRenderer(m_renderer, preset)) {
         return;
     }
     if (!ApplyShaderToRenderer(m_wallpaperRenderer, preset)) {
@@ -623,6 +667,7 @@ void Application::ApplyPreset(const AnimationPreset& preset) {
     }
 
     m_activePresetId = preset.id;
+    m_activeShaderKey = preset.shader;
     m_config.Get().wallpaper.selected = preset.id;
     LoadPresetIntoAnimation(preset);
     m_animations.PushRecent(preset.id);
@@ -788,7 +833,7 @@ int Application::Run() {
 }
 
 void Application::Update() {
-    if (m_uiResized && IsWindowVisible(m_hwnd)) {
+    if (m_uiResized && m_uiReady && IsWindowVisible(m_hwnd)) {
         RECT rect{};
         GetClientRect(m_hwnd, &rect);
         m_width = static_cast<uint32_t>((std::max)(1L, rect.right - rect.left));
@@ -817,8 +862,11 @@ void Application::Update() {
         if (now >= m_nextWallpaperAttachTry) {
             ++m_wallpaperAttachAttempts;
             if (!TryAttachWallpaper()) {
-                const int delaySec = (std::min)(8, 1 + m_wallpaperAttachAttempts / 3);
-                m_nextWallpaperAttachTry = now + std::chrono::seconds(delaySec);
+                // Keep retrying quickly right after login, then back off.
+                const int delayMs = m_wallpaperAttachAttempts < 30
+                    ? 250
+                    : (std::min)(4000, 500 + m_wallpaperAttachAttempts * 100);
+                m_nextWallpaperAttachTry = now + std::chrono::milliseconds(delayMs);
             }
         }
     } else if (!wantWallpaper && m_wallpaperModeApplied) {
@@ -875,36 +923,40 @@ void Application::RenderFrame() {
         }
     }
 
-    if (drawUi) {
-        const bool scrolling = ImGui::GetIO().MouseWheel != 0.0f || ImGui::GetIO().MouseWheelH != 0.0f;
-        if (!scrolling && m_thumbnails.HasMissing(m_animations.GetPresets())) {
-            m_thumbnails.BuildMissing(m_renderer, m_animations.GetPresets(), 1);
+    if (drawUi && EnsureUiSystems()) {
+        const bool libraryScrolling = m_ui.IsLibraryScrolling();
+        // Never bake thumbs mid-scroll — that was the library hitch. One cheap bake after settle.
+        if (!libraryScrolling && m_thumbnails.HasPending()) {
+            m_thumbnails.BuildPending(m_renderer, m_animations, 1);
         }
 
-        // Animate the library card under the cursor (uses previous frame's hover id).
+        // Animate the library card under the cursor (skip while scrolling).
         ID3D11ShaderResourceView* hoverSrv = nullptr;
         const std::string hoveredId = m_ui.GetLibraryState().hoveredPresetId;
-        if (!hoveredId.empty()) {
+        if (!libraryScrolling && !hoveredId.empty()) {
             if (const AnimationPreset* hovered = m_animations.FindById(hoveredId)) {
                 hoverSrv = m_thumbnails.RenderHover(m_renderer, *hovered, elapsed);
             }
         }
 
-        if (!m_activePresetId.empty()) {
+        if (!m_activeShaderKey.empty()) {
+            m_renderer.ActivateShader(m_activeShaderKey);
+        } else if (!m_activePresetId.empty()) {
             m_renderer.ActivateShader(m_activePresetId);
         }
         SyncPaletteToRenderers();
-        uint32_t previewW = 640;
-        uint32_t previewH = 360;
+        // Smaller live preview keeps library RAM/GPU lower while still looking sharp.
+        uint32_t previewW = 480;
+        uint32_t previewH = 270;
         if (m_wallpaperWidth > 0 && m_wallpaperHeight > 0) {
-            previewH = 360;
-            previewW = static_cast<uint32_t>((360.0f * static_cast<float>(m_wallpaperWidth)) / static_cast<float>(m_wallpaperHeight));
-            if (previewW < 320) {
-                previewW = 320;
+            previewH = 270;
+            previewW = static_cast<uint32_t>((270.0f * static_cast<float>(m_wallpaperWidth)) / static_cast<float>(m_wallpaperHeight));
+            if (previewW < 240) {
+                previewW = 240;
             }
-            if (previewW > 960) {
-                previewW = 960;
-                previewH = static_cast<uint32_t>((960.0f * static_cast<float>(m_wallpaperHeight)) / static_cast<float>(m_wallpaperWidth));
+            if (previewW > 640) {
+                previewW = 640;
+                previewH = static_cast<uint32_t>((640.0f * static_cast<float>(m_wallpaperHeight)) / static_cast<float>(m_wallpaperWidth));
             }
         }
         m_renderer.EnsurePreviewTarget(previewW, previewH);
@@ -916,17 +968,21 @@ void Application::RenderFrame() {
             m_config,
             m_animations,
             m_renderer.GetPreviewSRV(),
-            [this, hoverSrv, hoveredId](const std::string& id) -> ID3D11ShaderResourceView* {
+            [this, hoverSrv, hoveredId, libraryScrolling](const std::string& id) -> ID3D11ShaderResourceView* {
                 if (hoverSrv && !hoveredId.empty() && id == hoveredId) {
                     return hoverSrv;
                 }
-                return m_thumbnails.Get(id);
+                // While scrolling, show cached thumbs only — don't queue compiles/bakes.
+                return m_thumbnails.Get(id, !libraryScrolling);
             },
             m_desktopStatus,
             [this](const AnimationPreset& preset) {
-                ApplyShaderToRenderer(m_renderer, preset);
+                if (m_uiReady) {
+                    ApplyShaderToRenderer(m_renderer, preset);
+                }
                 ApplyShaderToRenderer(m_wallpaperRenderer, preset);
                 m_activePresetId = preset.id;
+                m_activeShaderKey = preset.shader;
                 m_config.Get().wallpaper.selected = preset.id;
                 LoadPresetIntoAnimation(preset);
                 SyncPaletteToRenderers();
